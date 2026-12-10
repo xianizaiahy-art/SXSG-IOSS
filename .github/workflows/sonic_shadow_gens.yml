@@ -2,6 +2,11 @@ name: Sonic X Shadow Generations - IPA (No-BC)
 
 on:
   workflow_dispatch:
+    inputs:
+      inspect_only:
+        description: "Only print the no-BC / Metal settings from the repo (fast, no build)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -11,7 +16,29 @@ env:
   EXPECTED_DLC_COUNT: "0"
 
 jobs:
+  inspect:
+    runs-on: xcode-27
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out NXNative No-BC
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative
+          ref: no-bc
+          path: nxnative
+
+      - name: Inspect no-BC and Metal settings
+        working-directory: nxnative
+        run: |
+          echo "=== DM_NO_BC_ASTC ==="
+          grep -rn "DM_NO_BC_ASTC" . | head -40
+          echo "=== fast-math / metal flags ==="
+          grep -rniE "fast-?math|fno-fast|allow-other-metal|MTLCompileOptions" . | head -40
+
   build:
+    needs: inspect
+    if: ${{ !inputs.inspect_only }}
     runs-on: xcode-27
     timeout-minutes: 360
 
