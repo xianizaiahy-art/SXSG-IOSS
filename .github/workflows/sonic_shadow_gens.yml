@@ -3,10 +3,14 @@ name: Sonic X Shadow Generations - IPA (No-BC)
 on:
   workflow_dispatch:
     inputs:
-      inspect_only:
-        description: "Only print the no-BC / Metal settings from the repo (fast, no build)"
-        type: boolean
-        default: true
+      bc_astc_mode:
+        description: "BC texture mode. 0 = decompress everything to RGBA8 (test), bc1 = only BC1 as ASTC, all = BC1-3 as ASTC (old behaviour)"
+        type: choice
+        default: "0"
+        options:
+          - "0"
+          - bc1
+          - all
 
 permissions:
   contents: read
@@ -16,29 +20,7 @@ env:
   EXPECTED_DLC_COUNT: "0"
 
 jobs:
-  inspect:
-    runs-on: xcode-27
-    timeout-minutes: 15
-
-    steps:
-      - name: Check out NXNative No-BC
-        uses: actions/checkout@v4
-        with:
-          repository: mianmuhammadse/nxnative
-          ref: no-bc
-          path: nxnative
-
-      - name: Inspect no-BC and Metal settings
-        working-directory: nxnative
-        run: |
-          echo "=== DM_NO_BC_ASTC ==="
-          grep -rn "DM_NO_BC_ASTC" . | head -40
-          echo "=== fast-math / metal flags ==="
-          grep -rniE "fast-?math|fno-fast|allow-other-metal|MTLCompileOptions" . | head -40
-
   build:
-    needs: inspect
-    if: ${{ !inputs.inspect_only }}
     runs-on: xcode-27
     timeout-minutes: 360
 
@@ -101,6 +83,27 @@ jobs:
           python3.12 -m venv "$RUNNER_TEMP/nx-venv"
           "$RUNNER_TEMP/nx-venv/bin/python" -m pip install --upgrade pip
           "$RUNNER_TEMP/nx-venv/bin/python" -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic backports.zstd gdown
+
+      - name: Set the no-BC texture mode in the source
+        working-directory: nxnative
+        env:
+          BC_MODE: ${{ inputs.bc_astc_mode }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/nx-venv/bin/python" - <<'PY'
+          import os
+          mode = os.environ["BC_MODE"]
+          n = {"0": 0, "bc1": 1, "all": 2}[mode]
+          p = "dm/gfx/nvn/nvn_mtl.m"
+          s = open(p, encoding="utf-8").read()
+          old = '!e || !*e || !strcmp(e, "all") ? 2 :'
+          new = '!e || !*e ? %d : !strcmp(e, "all") ? 2 :' % n
+          assert s.count(old) == 1, "pattern not found exactly once: %d" % s.count(old)
+          open(p, "w", encoding="utf-8").write(s.replace(old, new))
+          print("Default no-BC mode set to:", mode)
+          PY
+          echo "=== Patched line ==="
+          grep -n 'getenv("DM_NO_BC_ASTC")' dm/gfx/nvn/nvn_mtl.m
 
       - name: Download base, update, DLCs and keys
         env:
@@ -177,7 +180,7 @@ jobs:
       - name: Build unsigned Sonic X Shadow Generations IPA
         working-directory: nxnative
         env:
-          DM_NO_BC_ASTC: all
+          DM_NO_BC_ASTC: ${{ inputs.bc_astc_mode }}
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/nx-venv/bin/python" scripts/build_ipa_from_nsp.py "$RUNNER_TEMP/sonic_shadow_gens" -k "$RUNNER_TEMP/prod.keys" --allow-other-metal -o "$RUNNER_TEMP/Sonic-Shadow-Gens.ipa"
