@@ -1,0 +1,97 @@
+name: Inspect fork (everything)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: xcode-27
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out NXNative No-BC (full history)
+        uses: actions/checkout@v4
+        with:
+          repository: mianmuhammadse/nxnative
+          ref: no-bc
+          path: nxnative
+          fetch-depth: 0
+
+      - name: Collect report
+        working-directory: nxnative
+        run: |
+          set +e
+          OUT="$GITHUB_STEP_SUMMARY"
+          say() { echo "$@" >> "$OUT"; }
+          git config user.email ci@example.com
+          git config user.name ci
+          git remote add upstream https://github.com/seedds/nxnative.git
+          git fetch --quiet upstream
+          git remote set-head upstream -a >/dev/null 2>&1
+
+          say "## 1. Fork vs upstream"
+          say '```'
+          {
+            echo "Fork branch last commit:"
+            git log -1 --format='  %h %cd %s' --date=short
+            echo "Upstream last commit:"
+            git log -1 --format='  %h %cd %s' --date=short upstream/HEAD
+            echo "Commits only in fork / only in upstream:"
+            git rev-list --left-right --count HEAD...upstream/HEAD
+          } >> "$OUT"
+          say '```'
+
+          say "## 2. Known lighting fixes (fork count / upstream count)"
+          say '```'
+          check() {
+            f=$(grep -c "$2" "$1" 2>/dev/null)
+            u=$(git show "upstream/HEAD:$1" 2>/dev/null | grep -c "$2")
+            echo "$3 -> fork ${f:-0} / upstream ${u:-0}" >> "$OUT"
+          }
+          check docs/reference/shaders.md "A table of handles longer than the array" "handle table longer than array (no ambient light)"
+          check docs/reference/shaders.md "Handles built under a guard" "handles built under a guard"
+          check docs/reference/rendering.md "Mip-chain pass sampling the level it renders" "env cube mip-chain NaN"
+          say '```'
+
+          say "## 3. Files that mention Shadow Generations"
+          say '```'
+          echo "-- fork:" >> "$OUT"
+          grep -rIl -i "shadow generations" dm/games docs README.md 2>/dev/null | head -20 >> "$OUT"
+          echo "-- upstream:" >> "$OUT"
+          git grep -I -l -i "shadow generations" upstream/HEAD -- dm/games docs README.md 2>/dev/null | head -20 >> "$OUT"
+          say '```'
+
+          say "## 4. Merge dry runs (upstream into this branch)"
+          say '```'
+          git merge --no-commit --no-ff upstream/HEAD > /tmp/merge1.txt 2>&1
+          echo "plain merge exit code: $?" >> "$OUT"
+          echo "conflicted files:" >> "$OUT"
+          git diff --name-only --diff-filter=U | head -40 >> "$OUT"
+          git merge --abort >/dev/null 2>&1
+          git merge --no-commit --no-ff -X ours upstream/HEAD > /tmp/merge2.txt 2>&1
+          echo "merge -X ours exit code: $?" >> "$OUT"
+          echo "still conflicted after -X ours:" >> "$OUT"
+          git diff --name-only --diff-filter=U | head -40 >> "$OUT"
+          git merge --abort >/dev/null 2>&1
+          say '```'
+
+          say "## 5. How env switches reach the iOS app"
+          say '```'
+          grep -rnIiE "LSEnvironment|launch option|env\.txt|env_overrides|dm_env|DM_ENV" dm/ios docs/playing.md docs/development.md 2>/dev/null | cut -c1-240 | head -25 >> "$OUT"
+          say '```'
+
+          say "## 6. Env switches that look related to lighting or shaders"
+          say '```'
+          grep -iE "shader|light|nan|precision|fast|mip|cube|shadow|ambient|probe|flush|handle|bindless|depth|exposure|hilite|snap" docs/env_switches.tsv | cut -c1-230 | head -60 >> "$OUT"
+          say '```'
+
+          say "## 7. Branches in the fork"
+          say '```'
+          git branch -r | head -30 >> "$OUT"
+          say '```'
+
+          cat "$OUT"
+          exit 0
